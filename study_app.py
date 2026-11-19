@@ -4,26 +4,84 @@ import re
 import numpy as np
 import time
 import os
+import html
+from datetime import datetime
 from sklearn.metrics.pairwise import cosine_similarity
 from sentence_transformers import SentenceTransformer
 
 results_file = "data/study_results.csv"
 
 st.set_page_config(
-    page_title = "Book Recommender",
-    layout = "wide",
-    initial_sidebar_state = "expanded"
+    page_title = "Book Discovery Study",
+    layout = "wide"
 )
 
 st.markdown(
     """
     <style>
-        [data-testid="stSidebar"] {
-            display: none;
+        /* Center and constrain the content */
+        .main .block-container {
+            max-width: 1100px;
+            padding-top: 3rem;
+            padding-bottom: 3rem;
+        }
+
+         /* Primary buttons (View, Start Study, Submit choice) */
+        .stButton button[kind="primary"],
+        .stFormSubmitButton button {
+            background-color: #315C45;
+            border: none;
+            border-radius: 8px;
+            padding: 0.5rem 1.2rem;
+        }
+
+        .stButton button[kind="primary"] p,
+        .stFormSubmitButton button p {
+            color: #FFFEFA !important;
+        }
+
+        .stButton button[kind="primary"]:hover,
+        .stFormSubmitButton button:hover {
+            background-color: #244633;
+        }
+
+        /* Secondary buttons (Dismiss, Back) */
+        .stButton button[kind="secondary"] {
+            background-color: transparent;
+            border: 1px solid #C9BFAE;
+            border-radius: 8px;
+            padding: 0.5rem 1.2rem;
+        }
+
+        .stButton button[kind="secondary"] p {
+            color: #6B655A !important;
+        }
+
+        .stButton button[kind="secondary"]:hover {
+            border-color: #8A8479;
+        }
+
+        /* Dividers */
+        hr {
+            border-color: #DED6C8;
+        }
+
+        /* Book card titles: fixed two-line slot so everything below aligns */
+        .book-card-title {
+            font-size: 1.35rem;
+            font-weight: 700;
+            line-height: 1.3;
+            color: #302F29;
+            height: calc(1.35rem * 1.3 * 2);
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+            margin-bottom: 0.5rem;
         }
     </style>
     """,
-    unsafe_allow_html=True,
+    unsafe_allow_html = True,
 )
 
 # session state
@@ -42,117 +100,135 @@ if "study_stage" not in st.session_state:
 if "participant_id" not in st.session_state:
     st.session_state.participant_id = ""
 
-# helper functions
-def clean(text):
-    text = str(text).lower().strip()
-    text = re.sub(r"[^\w\s]", "", text)
-    text = re.sub(r"\b(the|a|an)\b", "", text)
-    return re.sub(r"\s+", " ", text).strip()
+if "books_viewed_count" not in st.session_state:
+    st.session_state.books_viewed_count = 0
+
+if "books_dismissed_count" not in st.session_state:
+    st.session_state.books_dismissed_count = 0
+
+english_author_names = {
+    "Аркадий Стругацкий": "Arkady Strugatsky",
+    "刘慈欣": "Liu Cixin",
+    "Евгений Иванович Замятин": "Yevgeny Zamyatin",
+    "村上春樹": "Haruki Murakami",
+    "Михаил Афанасьевич Булгаков": "Mikhail Bulgakov",
+    "Лев Толстой": "Leo Tolstoy",
+    "小川洋子": "Yoko Ogawa",
+    "Ὅμηρος": "Homer",
+    "Όμηρος": "Homer",
+    "老子": "Laozi",
+    "Антон Павлович Чехов": "Anton Chekhov",
+    "孙武 (Sun Tzu)": "Sun Tzu",
+     "Fiódor Dostoievski": "Fyodor Dostoevsky"
+}
+
+english_book_titles = {
+    "三体": "The Three-Body Problem",
+    "Мы": "We",
+    "羊をめぐる冒険": "A Wild Sheep Chase",
+    "Das Parfum": "Perfume: The Story of a Murderer",
+    "Мастер и Маргарита": "The Master and Margarita",
+    "走ることについて語るときに僕の語ること": "What I Talk About When I Talk About Running",
+    "Анна Каренина": "Anna Karenina",
+    "ねじまき鳥クロニクル": "The Wind-Up Bird Chronicle",
+    "色彩を持たない多崎つくると、彼の巡礼の年": "Colorless Tsukuru Tazaki and His Years of Pilgrimage",
+    "密やかな結晶": "The Memory Police",
+    "Ὀδύσσεια": "The Odyssey",
+    "Odyssey": "The Odyssey",
+    "Ἰλιάς": "The Iliad",
+    "Смерть Ивана Ильича": "The Death of Ivan Ilyich",
+    "कामसूत्र": "Kama Sutra",
+     "Преступление и наказание": "Crime and Punishment",
+    "Записки изъ подполья": "Notes from Underground",
+    "На Дрини ћуприја (Na Drini ćuprija)": "The Bridge on the Drina",
+    "変な絵": "Strange Pictures",
+    "채식주의자": "The Vegetarian",
+    "Братья Карамазовы": "The Brothers Karamazov",
+    "소년이 온다": "Human Acts",
+    "Κρίτων": "Crito"
+}
 
 # load catalog
 @st.cache_data
 def load_catalog():
-    df = pd.read_pickle("data/study_catalog_with_embeddings.pkl")
-    df.columns = df.columns.str.lower()
-    df = df.dropna(subset=["embedding", "title"])
-    df = df[
-        ~df["title"].str.contains(
+    catalog = pd.read_pickle("data/study_catalog_with_embeddings.pkl")
+    catalog.columns = catalog.columns.str.lower()
+
+    books_with_non_english_descriptions = [
+        "変な絵",
+        "密やかな結晶",
+        "Ramayana, a Holy Bible of India",
+        "Romance of the three kingdoms",
+    ]
+    catalog = catalog[~catalog["title"].isin(books_with_non_english_descriptions)]
+    catalog = catalog.dropna(subset=["embedding", "title"])
+    catalog = catalog[
+        ~catalog["title"].str.contains(
             r"^Novels\s*\(|^Complete Novels and Stories$",
             case=False,
             na=False,
         )
     ].copy()
 
-    df["title_clean"] = df["title"].apply(clean)
+    catalog["ratings_average"] = pd.to_numeric(catalog["ratings_average"], errors="coerce")
+    catalog["ratings_count"] = pd.to_numeric(catalog["ratings_count"], errors="coerce").fillna(0)
 
-    df["ratings_average"] = pd.to_numeric(df["ratings_average"], errors="coerce")
-    df["ratings_count"] = pd.to_numeric(df["ratings_count"], errors="coerce").fillna(0)
+    median_rating = catalog["ratings_average"].median()
 
-    C = df["ratings_average"].median()
-    m = 50
+    # Bayesian average: every book is treated as if it also had this many
+    # ratings at the median, so books with few ratings can't top the list.
+    prior_ratings_count = 50
 
-    df["ratings_average"] = df["ratings_average"].fillna(C)
+    catalog["ratings_average"] = catalog["ratings_average"].fillna(median_rating)
 
-    df["bayesian_rating"] = (
-        (df["ratings_count"] * df["ratings_average"] + m * C)
-        / (df["ratings_count"] + m)
+    catalog["bayesian_rating"] = (
+        (catalog["ratings_count"] * catalog["ratings_average"] + prior_ratings_count * median_rating)
+        / (catalog["ratings_count"] + prior_ratings_count)
     )
 
-    min_r, max_r = df["bayesian_rating"].min(), df["bayesian_rating"].max()
-    df["rating_norm"] = (df["bayesian_rating"] - min_r) / (max_r - min_r + 1e-9)
+    catalog["author"] = catalog["author"].replace(english_author_names)
+    catalog["title"] = catalog["title"].replace(english_book_titles)
+    catalog = catalog.drop_duplicates(subset=["title"])
 
-    return df
+    return catalog
 
 @st.cache_resource
 def load_embedding_model():
     return SentenceTransformer("all-MiniLM-L6-v2")
 
-def rank_by_preference(catalog, preference):
-    if not preference.strip():
-        return catalog
+def rank_by_preference(candidate_books, reading_preference_text):
+    if not reading_preference_text.strip():
+        return candidate_books
 
-    model = load_embedding_model()
-    preference_vector = model.encode([preference])
+    embedding_model = load_embedding_model()
+    preference_embedding = embedding_model.encode([reading_preference_text])
 
-    book_embeddings = np.array(catalog["embedding"].tolist())
-    scores = cosine_similarity(
-        preference_vector,
+    book_embeddings = np.array(candidate_books["embedding"].tolist())
+    similarity_scores = cosine_similarity(
+        preference_embedding,
         book_embeddings,
     ).flatten()
 
-    ranked = catalog.copy()
-    ranked["preference_score"] = scores
+    ranked_books = candidate_books.copy()
+    ranked_books["preference_score"] = similarity_scores
 
-    return ranked.sort_values(
+    return ranked_books.sort_values(
         "preference_score",
-        ascending=False,
+        ascending = False
     )
-
-# score catalog
-@st.cache_data
-def score_catalog(user_vec_bytes: bytes, read_titles: tuple):
-    user_vector = np.frombuffer(user_vec_bytes, dtype=np.float32).reshape(1, -1)
-
-    catalog = load_catalog().copy()
-    embeddings = np.array(catalog["embedding"].tolist())
-
-    catalog["cosine_score"] = cosine_similarity(user_vector, embeddings).flatten()
-
-    catalog["is_read"] = catalog["title_clean"].apply(
-        lambda t: is_read_fuzzy(t, list(read_titles))
-    )
-
-    catalog = catalog[~catalog["is_read"]].copy()
-
-    popularity = catalog["ratings_count"] / (catalog["ratings_count"].max() + 1e-9)
-
-    catalog["score"] = (
-        0.70 * catalog["cosine_score"] +
-        0.20 * catalog["rating_norm"] +
-        0.10 * popularity
-    )
-
-    catalog = catalog.sort_values("score", ascending=False)
-    catalog = catalog.drop_duplicates(subset=["title"])
-
-    cos = catalog["cosine_score"]
-    catalog["match_pct"] = (
-        (cos - cos.min()) / (cos.max() - cos.min() + 1e-9) * 100
-    ).astype(int)
-
-    return catalog.reset_index(drop=True)
-
-# sidebar
-with st.sidebar:
-    st.header("Browse Books")
-
-    if st.button("Reset dismissed"):
-        st.session_state.dismissed = set()
-        st.rerun()
 
 # page title
-st.title("📚 Book Discovery Study")
-st.caption("Help us understand how people discover their next book.")
+st.markdown(
+    """
+    <div style="text-align: center;">
+        <h1>📚 Book Discovery Study</h1>
+        <p style="font-size: 1.1rem;">
+            Help me understand how people discover their next book.
+        </p>
+    </div>
+    """,
+    unsafe_allow_html = True,
+)
 st.divider()
 
 if st.session_state.study_stage == "setup":
@@ -166,21 +242,27 @@ if st.session_state.study_stage == "setup":
 
     participant_id_input = st.text_input("Participant ID", placeholder="e.g., P01")
 
-    if st.button("Start Study"):
-        if not participant_id_input.strip():
-            st.error("Please enter your participant ID.")
+    if st.button("Start Study", type="primary"):
+        if not re.fullmatch(r"P\d{2}", participant_id_input.strip(), re.IGNORECASE):
+            st.error("Please enter a valid participant ID (e.g., P01).")
         else:
+            participant_id = participant_id_input.strip().upper()
+            participant_number = int(participant_id[1:])
+
+            if participant_number % 2 == 1:
+                st.session_state.study_order = ["Traditional Search", "Guided Discovery"]
+            else:
+                st.session_state.study_order = ["Guided Discovery", "Traditional Search"]
+
             st.session_state.dismissed = set()
             st.session_state.selected_book = None
+            st.session_state.books_viewed_count = 0
+            st.session_state.books_dismissed_count = 0
             st.session_state.completed_conditions = set()
             st.session_state.study_started_at = None
-
-            st.session_state.pop("study_order", None)
-            st.session_state.pop("saved_study_response", None)
             st.session_state.pop("scroll_to_top", None)
-            st.session_state.pop("next_task_message", None)
 
-            st.session_state.participant_id = participant_id_input.strip()
+            st.session_state.participant_id = participant_id
             st.session_state.study_stage = "first_task"
             st.rerun()
 
@@ -198,61 +280,37 @@ if st.session_state.study_stage == "complete":
 
     st.stop()
 
-# Assign the first interface based on participant ID
-participant_number = int(
-    re.search(r"\d+", st.session_state.participant_id).group()
-)
-
-if participant_number % 2 == 1:
-    study_order = ["Traditional Search", "Guided Discovery"]
-else:
-    study_order = ["Guided Discovery", "Traditional Search"]
-
-if "study_order" not in st.session_state:
-    st.session_state.study_order = study_order
-
 if st.session_state.study_stage == "first_task":
-    condition = st.session_state.study_order[0]
+    current_condition = st.session_state.study_order[0]
 else:
-    condition = st.session_state.study_order[1]
-
-if st.session_state.get("next_task_message"):
-    st.success(st.session_state["next_task_message"])
+    current_condition = st.session_state.study_order[1]
 
 # start timer when interface changes
-if "study_started_at" not in st.session_state:
-    st.session_state.study_started_at = None
-
 if st.session_state.study_started_at is None:
     st.session_state.study_started_at = time.time()
 
-st.success("Task in progress")
+task_number = 1 if st.session_state.study_stage == "first_task" else 2
+st.markdown(f"**Task {task_number} of 2**")
 
 st.info(
-    "Your task: Find a book you would consider reading next. " \
+    "Your task: Find a book you would consider reading next. "
     "Explore the available books and open a book's details when you want to learn more."
 )
 
 # load shared catalog
-with st.spinner("Loading book catalog..."):
-    all_recs = load_catalog().copy()
-
-# remove duplicate or missing titles
-all_recs = all_recs.dropna(subset=["title"])
-all_recs = all_recs.drop_duplicates(subset=["title"])
+full_catalog = load_catalog()
 
 # filter out dismissed books
-dismissed = set(st.session_state.dismissed)
-visible = all_recs[~all_recs["title"].isin(dismissed)].copy()
+books_to_show = full_catalog[~full_catalog["title"].isin(st.session_state.dismissed)]
 
-# interface controls
-genres = sorted(visible["subject"].dropna().unique().tolist())
+# interface controls (genres come from the full catalog so dismissing can't remove one)
+genre_options = sorted(full_catalog["subject"].dropna().unique().tolist())
 
-if condition == "Traditional Search":
-    query = st.text_input("Search books by title")
+if current_condition == "Traditional Search":
+    title_search_query = st.text_input("Search books by title")
     selected_genre = st.selectbox(
         "Filter by genre",
-        ["All genres"] + genres,
+        ["All genres"] + genre_options,
     )
 else:
     st.subheader("Let's find a book for you")
@@ -260,10 +318,10 @@ else:
 
     selected_genre = st.selectbox(
         "What genre interests you?",
-        ["All genres"] + genres,
+        ["All genres"] + genre_options,
     )
     
-    preference = st.text_input(
+    reading_preference_text = st.text_input(
         "What would you like in a book?",
         placeholder="e.g., a clever mystery with an unexpected ending",
     )
@@ -278,118 +336,130 @@ else:
         ],
     )
 
-    query = ""
-
 if selected_genre != "All genres":
-    visible = visible[visible["subject"] == selected_genre]
-if condition == "Guided Discovery":
+    books_to_show = books_to_show[books_to_show["subject"] == selected_genre]
+if current_condition == "Guided Discovery":
     if publication_period == "2000 or later":
-        visible = visible[
-            visible["first_publish_year"] >= 2000
+        books_to_show = books_to_show[
+            books_to_show["first_publish_year"] >= 2000
         ]
 
     elif publication_period == "1980–1999":
-        visible = visible[
-            visible["first_publish_year"].between(1980, 1999)
+        books_to_show = books_to_show[
+            books_to_show["first_publish_year"].between(1980, 1999)
         ]
 
     elif publication_period == "Before 1980":
-        visible = visible[
-            visible["first_publish_year"] < 1980
+        books_to_show = books_to_show[
+            books_to_show["first_publish_year"] < 1980
         ]
 
 # apply title search or guided ranking
-if condition == "Traditional Search" and query:
-    visible = visible[
-        visible["title"].str.contains(query, case=False, na=False)
+if current_condition == "Traditional Search" and title_search_query:
+    books_to_show = books_to_show[
+        books_to_show["title"].str.contains(title_search_query, case = False, na = False, regex = False)
     ]
 
-elif condition == "Guided Discovery" and preference.strip():
-    visible = rank_by_preference(visible, preference)
-
-# pages
-PAGE_SIZE = 10
-total_pages = max(1, (len(visible) + PAGE_SIZE - 1) // PAGE_SIZE)
-page = st.number_input("Page", 1, total_pages, 1)
-start = (page - 1) * PAGE_SIZE
-end = start + PAGE_SIZE
-visible_page = visible.iloc[start:end]
-
-# empty state
-if visible_page.empty:
-    st.info("No books to show")
-    st.stop()
+elif current_condition == "Guided Discovery" and reading_preference_text.strip():
+    books_to_show = rank_by_preference(books_to_show, reading_preference_text)
 
 # detail view
 if st.session_state.selected_book:
-    book = st.session_state.selected_book
+    selected_book = st.session_state.selected_book
     st.divider()
 
     if st.button("← Back"):
         st.session_state.selected_book = None
         st.rerun()
 
-    st.title(book["title"])
-    st.caption(book.get("author", ""))
-    col1, col2, col3 = st.columns(3)
-
-    with col1:
-        st.metric("Rating", f"{book.get('bayesian_rating', 0):.2f}")
+    selected_book_author = selected_book["author"] if pd.notna(selected_book.get("author")) else "Author unavailable"
+    st.title(selected_book["title"])
+    st.caption(selected_book_author)
+    st.metric("Rating", f"{selected_book.get('bayesian_rating', 0):.2f}")
 
     st.divider()
     st.subheader("Description")
-    desc = book.get("description", "")
-    st.write(desc if pd.notna(desc) else "No description available")
+    selected_book_description = selected_book.get("description", "")
+    st.write(selected_book_description if pd.notna(selected_book_description) else "No description available")
     st.divider()
 
     if st.button("✕ Dismiss"):
-        st.session_state.dismissed.add(book["title"])
+        st.session_state.books_dismissed_count += 1
+        st.session_state.dismissed.add(selected_book["title"])
         st.session_state.selected_book = None
         st.rerun()
 
     st.stop()
 
+# pages
+books_per_page = 10
+total_pages = max(1, (len(books_to_show) + books_per_page - 1) // books_per_page)
+
+page_number_widget_key = f"page_number_{st.session_state.study_stage}"
+saved_page_number_key = f"saved_page_number_{st.session_state.study_stage}"
+
+if saved_page_number_key not in st.session_state:
+    st.session_state[saved_page_number_key] = 1
+
+def remember_current_page_number():
+    st.session_state[saved_page_number_key] = st.session_state[page_number_widget_key]
+
+current_page_number = st.number_input(
+    "Page", 1, total_pages,
+    value = min(st.session_state[saved_page_number_key], total_pages),
+    key = page_number_widget_key,
+    on_change = remember_current_page_number
+)
+page_start_index = (current_page_number - 1) * books_per_page
+page_end_index = page_start_index + books_per_page
+books_on_current_page = books_to_show.iloc[page_start_index:page_end_index]
+
+# empty state
+if books_on_current_page.empty:
+    st.info("No books to show")
+    st.stop()
+
 # grid view
 st.subheader("Recommendations")
-cols = st.columns(2)
 
-for i, (_, row) in enumerate(visible_page.iterrows()):
-    col = cols[i % 2]
+CARD_HEIGHT_PX = 250
+BOOKS_PER_ROW = 2
 
-    with col:
-        st.markdown(
-            f"""
-            <div style="
-                padding:14px;
-                border-radius:14px;
-                background-color:#161B22;
-                border:1px solid #2a2f36;
-                margin-bottom:10px;
-            ">
-                <h4 style="margin:0">{row['title']}</h4>
-                <p style="margin:4px 0;color:#AAB0B6;">
-                    {row.get('author','')}
-                </p>
-            </div>
-            """,
-            unsafe_allow_html=True
-        )
+for row_start_index in range(0, len(books_on_current_page), BOOKS_PER_ROW):
+    books_in_this_row = books_on_current_page.iloc[row_start_index:row_start_index + BOOKS_PER_ROW]
+    row_columns = st.columns(BOOKS_PER_ROW)
 
-        c1, c2 = st.columns(2)
+    for column, (_, book_row) in zip(row_columns, books_in_this_row.iterrows()):
+        with column:
+            with st.container(border=True, height=CARD_HEIGHT_PX):
+                escaped_book_title = html.escape(book_row["title"])
+                st.markdown(
+                    f'<div class="book-card-title" title = "{escaped_book_title}">{escaped_book_title}</div>',
+                    unsafe_allow_html = True,
+                )
 
-        with c1:
-            if st.button("View", key=f"view_{row['title']}"):
-                st.session_state.selected_book = row.to_dict()
-                st.rerun()
+                author = book_row["author"] if pd.notna(book_row.get("author")) else "Author unavailable" 
+                st.caption(author)
 
-        with c2:
-            if st.button("✕", key=f"del_{row['title']}"):
-                st.session_state.dismissed.add(row["title"])
-                st.rerun()
+                st.write(f"⭐ {book_row.get('bayesian_rating', 0):.2f} / 5")
+
+                view_button_column, dismiss_button_column = st.columns(2)
+
+                with view_button_column:
+                    if st.button("View", key=f"view_{book_row['title']}", type="primary", use_container_width=True):
+                        st.session_state.books_viewed_count += 1
+                        st.session_state.selected_book = book_row.to_dict()
+                        st.rerun()
+
+                with dismiss_button_column:
+                    if st.button("Dismiss", key=f"del_{book_row['title']}", use_container_width=True):
+                        st.session_state.books_dismissed_count += 1
+                        st.session_state.dismissed.add(book_row["title"])
+                        st.rerun()
 
 st.divider()
 st.subheader("Record your choice")
-book_titles = visible["title"].dropna().tolist()
+book_titles = books_to_show["title"].tolist()
 
 if book_titles:
     with st.form("study_response"):
@@ -416,45 +486,44 @@ if book_titles:
 
 
         if submitted:
-            if not st.session_state.participant_id.strip():
-                st.error("Please enter a participant ID before submitting.")
-            elif st.session_state.study_started_at is None:
-                st.error("Please click Start Task before submitting your choice.")
-            elif condition in st.session_state.completed_conditions:
-                st.error("You have already completed this interface.")
+            elapsed_seconds = round(
+                time.time() - st.session_state.study_started_at, 2
+            )
+            response = {
+                "participant_id": st.session_state.participant_id,
+                "task_number": task_number,
+                "current_condition": current_condition,
+                "chosen_book": chosen_book,
+                "confidence": confidence,
+                "ease": ease,
+                "time_seconds": elapsed_seconds,
+                "books_viewed_count": st.session_state.books_viewed_count,
+                "books_dismissed_count": st.session_state.books_dismissed_count,
+                "submitted_at": datetime.now().isoformat(timespec = "seconds")
+            }
+
+            results = pd.DataFrame([response])
+
+            results_file_has_content = os.path.exists(results_file) and os.path.getsize(results_file) > 0
+            if results_file_has_content:
+                results.to_csv(results_file, mode="a", header=False, index=False)
             else:
-                elapsed_seconds = round(
-                    time.time() - st.session_state.study_started_at, 2
-                )
-                response = {
-                    "participant_id": st.session_state.participant_id,
-                    "condition": condition,
-                    "chosen_book": chosen_book,
-                    "confidence": confidence,
-                    "ease": ease,
-                    "time_seconds": elapsed_seconds,
-                }
+                results.to_csv(results_file, index=False)
 
-                results = pd.DataFrame([response])
+            st.session_state.completed_conditions.add(current_condition)
+            st.session_state.study_started_at = None
 
-                if os.path.exists(results_file):
-                    results.to_csv(
-                        results_file, mode = "a", header = False, index = False
-                    )
-                else:
-                    results.to_csv(results_file, index = False)
+            if len(st.session_state.completed_conditions) == 2:
+                st.session_state.study_stage = "complete"
+            else:
+                st.session_state.study_stage = "second_task"
+                st.session_state.books_viewed_count = 0
+                st.session_state.books_dismissed_count = 0
+                st.session_state.dismissed = set()
+                st.session_state.selected_book = None
+                st.session_state.scroll_to_top = True
 
-                st.session_state["saved_study_response"] = response
-                st.session_state.completed_conditions.add(condition)
-                st.session_state.study_started_at = None
-
-                if len(st.session_state.completed_conditions) == 2:
-                    st.session_state.study_stage = "complete"
-                else:
-                    st.session_state.study_stage = "second_task"
-                    st.session_state.scroll_to_top = True
-
-                st.rerun()
+            st.rerun()
 
 if st.session_state.get("scroll_to_top", False):
     st.components.v1.html(

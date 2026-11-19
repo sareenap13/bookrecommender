@@ -30,4 +30,8 @@ src/test_api.py
 
 # study data and backups
 data/study_results.csv
-data/catalog_with_embeddings_backup.pkl
+data/catalog_with_embeddings_backup.pkl.venv/
+__pycache__/
+data/study_results.csv
+data/study_results*.csv
+data/*backup*.pkl
