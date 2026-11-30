@@ -12,6 +12,8 @@ from sentence_transformers import SentenceTransformer
 results_file = "data/study_results.csv"
 
 supabase_results_table_name = "study_results"
+follow_up_results_file = "data/study_follow_up.csv"
+supabase_follow_up_table_name = "study_follow_up"
 
 def supabase_credentials_are_configured():
     try:
@@ -24,12 +26,11 @@ def get_supabase_client():
     from supabase import create_client
     return create_client(st.secrets["supabase"]["url"], st.secrets["supabase"]["key"])
 
-def save_study_response_row(study_response_row):
-    """Save one participant response. Returns True only if the row was stored.
-    """
+def save_study_response_row(study_response_row, supabase_table_name=supabase_results_table_name, local_csv_file=results_file):
+    """Save one row. Returns True only if the row was stored."""
     if supabase_credentials_are_configured():
         try:
-            get_supabase_client().table(supabase_results_table_name).insert(study_response_row, returning = "minimal").execute()
+            get_supabase_client().table(supabase_table_name).insert(study_response_row, returning="minimal").execute()
             return True
         except Exception as supabase_save_error:
             st.error(
@@ -39,12 +40,12 @@ def save_study_response_row(study_response_row):
             return False
 
     response_dataframe = pd.DataFrame([study_response_row])
-    results_file_has_content = os.path.exists(results_file) and os.path.getsize(results_file) > 0
+    results_file_has_content = os.path.exists(local_csv_file) and os.path.getsize(local_csv_file) > 0
     response_dataframe.to_csv(
-        results_file,
+        local_csv_file,
         mode = "a" if results_file_has_content else "w",
         header = not results_file_has_content,
-        index = False
+        index = False,
     )
     return True
 
@@ -130,6 +131,7 @@ if "selected_book" not in st.session_state:
 
 if "completed_conditions" not in st.session_state:
     st.session_state.completed_conditions = set()
+    st.session_state.chosen_books_by_task = {}
 
 if "study_stage" not in st.session_state:
     st.session_state.study_stage = "setup"
@@ -302,6 +304,77 @@ if st.session_state.study_stage == "setup":
             st.session_state.participant_id = participant_id
             st.session_state.study_stage = "first_task"
             st.rerun()
+
+    st.stop()
+
+if st.session_state.study_stage == "follow_up":
+    st.subheader("A few final questions")
+    first_interface_name, second_interface_name = st.session_state.study_order
+    chosen_books_by_task = st.session_state.chosen_books_by_task
+
+    with st.form("follow_up_questions"):
+        preferred_interface_answer = st.radio(
+            "Which interface would you rather use to find your next book?",
+            ["The first interface", "The second interface", "No preference"],
+            index=None,
+        )
+        preference_reason = st.text_area("Why?")
+        frustration_text = st.text_area(
+            "What, if anything, was frustrating or confusing in either interface?"
+        )
+        heard_of_task_1_book = st.radio(
+            f'Had you heard of "{chosen_books_by_task.get(1, "your first pick")}" (your pick in task 1) before today?',
+            ["Yes", "No"],
+            index=None,
+        )
+        heard_of_task_2_book = st.radio(
+            f'Had you heard of "{chosen_books_by_task.get(2, "your second pick")}" (your pick in task 2) before today?',
+            ["Yes", "No"],
+            index=None,
+        )
+        reading_frequency = st.radio(
+            "How often do you read for fun?",
+            ["Weekly or more", "Monthly", "A few times a year", "Rarely"],
+            index=None,
+        )
+        book_discovery_sources = st.multiselect(
+            "How do you usually find books to read? (Select all that apply)",
+            ["Friends or family", "Social media / BookTok", "Goodreads",
+             "Browsing a bookstore or library", "Lists or reviews", "Other"],
+        )
+        follow_up_submitted = st.form_submit_button("Finish study")
+
+    if follow_up_submitted:
+        required_multiple_choice_answers = [
+            preferred_interface_answer, heard_of_task_1_book, heard_of_task_2_book, reading_frequency
+        ]
+        if any(answer is None for answer in required_multiple_choice_answers):
+            st.error("Please answer every multiple-choice question before finishing.")
+        else:
+            interface_name_by_answer = {
+                "The first interface": first_interface_name,
+                "The second interface": second_interface_name,
+            }
+            follow_up_row = {
+                "participant_id": st.session_state.participant_id,
+                "interface_order": f"{first_interface_name} then {second_interface_name}",
+                "preferred_interface": interface_name_by_answer.get(preferred_interface_answer, "No preference"),
+                "preference_reason": preference_reason.strip(),
+                "frustrations": frustration_text.strip(),
+                "task_1_book": chosen_books_by_task.get(1),
+                "heard_of_task_1_book": heard_of_task_1_book,
+                "task_2_book": chosen_books_by_task.get(2),
+                "heard_of_task_2_book": heard_of_task_2_book,
+                "reading_frequency": reading_frequency,
+                "book_discovery_sources": "; ".join(book_discovery_sources),
+                "submitted_at": datetime.now().isoformat(timespec="seconds"),
+            }
+            follow_up_was_saved = save_study_response_row(
+                follow_up_row, supabase_follow_up_table_name, follow_up_results_file
+            )
+            if follow_up_was_saved:
+                st.session_state.study_stage = "complete"
+                st.rerun()
 
     st.stop()
 
@@ -502,21 +575,24 @@ if book_titles:
     with st.form("study_response"):
         chosen_book = st.selectbox(
             "Which book would you choose?",
-            book_titles
+            book_titles,
+            key = f"chosen_book_selectbox_task_{task_number}"
         )
 
         confidence = st.slider(
             "How confident are you that this book matches what you wanted?",
             min_value = 1,
             max_value = 7,
-            value = 4
+            value = 4,
+            key = f"confidence_slider_task_{task_number}"
         )
 
         ease = st.slider(
             "How easy was it to find a suitable book?",
             min_value = 1,
             max_value = 7,
-            value = 4
+            value = 4,
+            key = f"ease_slider_task_{task_number}"
         )
 
         submitted = st.form_submit_button("Submit choice")
@@ -544,10 +620,11 @@ if book_titles:
                 st.stop()
 
             st.session_state.completed_conditions.add(current_condition)
+            st.session_state.chosen_books_by_task[task_number] = chosen_book
             st.session_state.study_started_at = None
 
             if len(st.session_state.completed_conditions) == 2:
-                st.session_state.study_stage = "complete"
+                st.session_state.study_stage = "follow_up"
             else:
                 st.session_state.study_stage = "second_task"
                 st.session_state.books_viewed_count = 0
