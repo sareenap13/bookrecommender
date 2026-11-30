@@ -29,7 +29,7 @@ def save_study_response_row(study_response_row):
     """
     if supabase_credentials_are_configured():
         try:
-            get_supabase_client().table(supabase_results_table_name).insert(study_response_row).execute()
+            get_supabase_client().table(supabase_results_table_name).insert(study_response_row, returning = "minimal").execute()
             return True
         except Exception as supabase_save_error:
             st.error(
@@ -542,7 +542,7 @@ if book_titles:
             response_was_saved = save_study_response_row(response)
             if not response_was_saved:
                 st.stop()
-                
+
             st.session_state.completed_conditions.add(current_condition)
             st.session_state.study_started_at = None
 
