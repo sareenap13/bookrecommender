@@ -4,3 +4,4 @@ numpy
 scikit-learn
 rapidfuzz
 sentence-transformers
+supabase

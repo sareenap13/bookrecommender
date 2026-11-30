@@ -11,6 +11,43 @@ from sentence_transformers import SentenceTransformer
 
 results_file = "data/study_results.csv"
 
+supabase_results_table_name = "study_results"
+
+def supabase_credentials_are_configured():
+    try:
+        return "supabase" in st.secrets
+    except Exception:
+        return False
+
+@st.cache_resource
+def get_supabase_client():
+    from supabase import create_client
+    return create_client(st.secrets["supabase"]["url"], st.secrets["supabase"]["key"])
+
+def save_study_response_row(study_response_row):
+    """Save one participant response. Returns True only if the row was stored.
+    """
+    if supabase_credentials_are_configured():
+        try:
+            get_supabase_client().table(supabase_results_table_name).insert(study_response_row).execute()
+            return True
+        except Exception as supabase_save_error:
+            st.error(
+                "Your response could not be saved. Please tell the study researcher "
+                f"before closing this page. ({supabase_save_error})"
+            )
+            return False
+
+    response_dataframe = pd.DataFrame([study_response_row])
+    results_file_has_content = os.path.exists(results_file) and os.path.getsize(results_file) > 0
+    response_dataframe.to_csv(
+        results_file,
+        mode = "a" if results_file_has_content else "w",
+        header = not results_file_has_content,
+        index = False
+    )
+    return True
+
 st.set_page_config(
     page_title = "Book Discovery Study",
     layout = "wide"
@@ -502,14 +539,10 @@ if book_titles:
                 "submitted_at": datetime.now().isoformat(timespec = "seconds")
             }
 
-            results = pd.DataFrame([response])
-
-            results_file_has_content = os.path.exists(results_file) and os.path.getsize(results_file) > 0
-            if results_file_has_content:
-                results.to_csv(results_file, mode="a", header=False, index=False)
-            else:
-                results.to_csv(results_file, index=False)
-
+            response_was_saved = save_study_response_row(response)
+            if not response_was_saved:
+                st.stop()
+                
             st.session_state.completed_conditions.add(current_condition)
             st.session_state.study_started_at = None
 
